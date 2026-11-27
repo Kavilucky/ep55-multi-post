@@ -1,0 +1,1116 @@
+{
+  "name": "Один пост, четыре площадки: Ollama, подтверждение, Postiz (эп. 55)",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "name": "Сообщение боту",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "ee59cb8e-cbd5-58a0-b02a-4ea3275eac52",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "notes": "Один триггер на одного бота: Telegram держит только один вебхук, поэтому приём черновика и кнопка живут в одном сценарии."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Разбор обновления Telegram. Чужие чаты и пользователи отбрасываются: без этого любой, кто нашёл бота, получил бы кнопку публикации в ваши каналы.\nconst u = $json;\nconst allowed = String($env.OWNER_CHAT_IDS || '').split(',').map((x) => x.trim()).filter(Boolean);\nconst reject = { json: { kind: 'reject' } };\nconst cb = u.callback_query;\nif (cb) {\n  const from = String((cb.from && cb.from.id) || '');\n  const m = /^(ok|no):(\\d{1,12})$/.exec(String(cb.data || ''));\n  if (!m || !allowed.includes(from)) return reject;\n  return { json: { kind: 'decision', approve: m[1] === 'ok', post_id: m[2], decided_by: from, chat_id: String((cb.message && cb.message.chat && cb.message.chat.id) || from), callback_id: cb.id } };\n}\nconst msg = u.message;\nif (!msg) return reject;\nconst chat = String((msg.chat && msg.chat.id) || '');\nconst from = String((msg.from && msg.from.id) || '');\nif (!allowed.includes(chat) || !allowed.includes(from)) return reject;\nconst text = String(msg.text || msg.caption || '').trim();\nconst photo = Array.isArray(msg.photo) && msg.photo.length ? msg.photo[msg.photo.length - 1] : null;\nconst video = msg.video || null;\nif (!text || text.startsWith('/')) return { json: { kind: 'notext', chat_id: chat } };\nreturn { json: { kind: 'draft', chat_id: chat, source_text: text, media_type: video ? 'video' : (photo ? 'photo' : ''), file_id: video ? video.file_id : (photo ? photo.file_id : '') } };\n"
+      },
+      "name": "Разобрать сообщение",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "713c455e-06c7-5b03-857e-8ce7f6cef1e3",
+      "notes": "Список доступа OWNER_CHAT_IDS: чужие сообщения и нажатия отбрасываются."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.kind }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "draft"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Это черновик?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "67cb7715-febb-54cc-8d10-93ddc7ed00b3"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Лимиты в единицах UTF-16 (так считает length). Telegram: подпись к медиа 1024, сообщение 4096 (запас под заголовок превью).\n// vk, extra и tiktok: редакционные пороги этого набора, а не официальные максимумы; меняйте под свои площадки.\nconst d = $json;\nconst limits = { telegram: d.media_type ? 1024 : 3900, vk: 2000, extra: 2200, tiktok: 150 };\nconst schema = { type: 'object', properties: { telegram: { type: 'string' }, vk: { type: 'string' }, extra: { type: 'string' }, tiktok: { type: 'string' } }, required: ['telegram', 'vk', 'extra', 'tiktok'] };\nconst system = 'Ты редактор. Перепиши один и тот же пост под четыре площадки. Не добавляй факты, числа, ссылки, цены и даты, которых нет в исходном тексте. Числа пиши цифрами, как в черновике. Не придумывай @упоминания и новые ссылки. Меняй только тон, длину и оформление. Отвечай только JSON по схеме.';\nconst task = [\n  'Лимиты в знаках, считая пробелы:',\n  '- telegram: не длиннее ' + limits.telegram + ', спокойный тон;',\n  '- vk: не длиннее ' + limits.vk + ', чуть официальнее, хэштеги в конце;',\n  '- extra: не длиннее ' + limits.extra + ', разговорный тон, 3-5 хэштегов в конце;',\n  '- tiktok: не длиннее ' + limits.tiktok + ', одна короткая цепляющая фраза и 2-3 хэштега.',\n  '',\n  'ИСХОДНЫЙ ТЕКСТ:',\n  d.source_text,\n].join('\\n');\nconst messages = [{ role: 'system', content: system }, { role: 'user', content: task }];\nconst body = { model: $env.OLLAMA_MODEL, stream: false, format: schema, options: { temperature: 0.2, num_ctx: 8192, num_predict: 2048 }, messages };\nreturn { json: { ...d, limits, attempt: 1, messages, format: schema, body: JSON.stringify(body) } };\n"
+      },
+      "name": "Подготовить запрос",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -200
+      ],
+      "id": "b00a330a-385d-5bae-ba0b-8ceba47e3d4d",
+      "notes": "Лимиты площадок и JSON-схема ответа для Ollama."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/chat",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "name": "Ollama четыре версии",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -200
+      ],
+      "id": "7787d84c-1c2f-5f55-9bcc-d5496fb21267",
+      "notes": "Локальная модель на вашем сервере. На CPU один ответ может занимать минуты.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Проверяет ответ модели кодом: JSON, четыре непустые строки, длина под лимит, числа (цифрами и словами) и ссылки только из черновика.\n// Ничего не обрезается: нарушение даёт повторный запрос, после последней попытки нужна ручная правка.\nlet ctx;\ntry { ctx = $('Повторить запрос').last().json; } catch (e) { ctx = $('Подготовить запрос').last().json; }\nconst keys = ['telegram', 'vk', 'extra', 'tiktok'];\nconst errors = [];\nconst raw = $json.message && $json.message.content;\nlet v = null;\nif (typeof raw !== 'string') errors.push('модель не ответила: ' + String(($json.error && ($json.error.message || $json.error)) || 'пустой ответ').slice(0, 200));\nelse { try { v = JSON.parse(raw); } catch (e) { errors.push('ответ не является JSON'); } }\nconst norm = (n) => n.replace(/[\\s ]/g, '').replace(',', '.');\nconst numbers = (t) => (String(t).match(/\\d+(?:[  ]\\d{3})*(?:[.,]\\d+)?/g) || []).map(norm);\nconst links = (t) => (String(t).match(/(?:https?:\\/\\/|www\\.|t\\.me\\/)[^\\s<>()\"']+|(?<![\\w.])@[A-Za-z0-9_]{4,}/g) || []).map((x) => x.replace(/[.,;:!?]+$/, '').toLowerCase());\n// Числа словами и кратности: модель умеет выдумать «в три раза больше», где цифр нет.\nconst NUMW = new Set(('два две двух двум двумя двое три трех трем тремя трое четыре четырех пять пяти шесть шести семь семи восемь восьми девять девяти десять десяти одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто сто двести триста четыреста пятьсот тысяча тысячи тысяч миллион миллиона миллионов вдвое втрое вчетверо вдесятеро половина половину половины').split(' '));\nconst numWords = (t) => (String(t).toLowerCase().replace(/ё/g, 'е').match(/[а-я]+/g) || []).filter((w) => NUMW.has(w));\nconst srcWords = new Set(numWords(ctx.source_text));\nconst srcNums = new Set(numbers(ctx.source_text));\nconst srcLinks = new Set(links(ctx.source_text));\nconst versions = {};\nif (v && typeof v === 'object' && !Array.isArray(v)) {\n  for (const k of keys) {\n    const s = typeof v[k] === 'string' ? v[k].trim() : '';\n    if (!s) { errors.push(k + ': пусто или не строка'); continue; }\n    versions[k] = s;\n    if (s.length > ctx.limits[k]) errors.push(k + ': ' + s.length + ' знаков при лимите ' + ctx.limits[k]);\n    const badN = [...new Set(numbers(s).filter((n) => !srcNums.has(n)))];\n    if (badN.length) errors.push(k + ': чисел нет в черновике: ' + badN.join(', '));\n    const badW = [...new Set(numWords(s).filter((w) => !srcWords.has(w)))];\n    if (badW.length) errors.push(k + ': чисел словами и кратностей нет в черновике (пиши цифрами, как в черновике): ' + badW.join(', '));\n    const badL = [...new Set(links(s).filter((l) => !srcLinks.has(l)))];\n    if (badL.length) errors.push(k + ': ссылок и упоминаний нет в черновике: ' + badL.join(', '));\n  }\n} else if (v !== null) errors.push('JSON не объект');\nreturn { json: { ...ctx, ok: errors.length === 0, errors, versions, raw: typeof raw === 'string' ? raw : '' } };\n"
+      },
+      "name": "Проверить версии",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -200
+      ],
+      "id": "679bc9e5-4ac3-53e7-90b5-2818597135e4",
+      "notes": "Длина, JSON, числа и ссылки проверяет код, не модель. Обрезки нет."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Версии прошли?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        -200
+      ],
+      "id": "a8e5eb28-5f3b-5363-b07c-13cc37f321a2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.attempt }}",
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              },
+              "rightValue": 3
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Есть попытки?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        20
+      ],
+      "id": "a4ea9be7-fc69-5e39-81e9-e6e0a5cbdbb4",
+      "notes": "Не больше трёх обращений к модели на один черновик."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Повторный запрос: модели возвращают её ответ и список нарушений с точными числами.\nconst d = $json;\nconst messages = [...d.messages.slice(0, 2),\n  { role: 'assistant', content: d.raw || '{}' },\n  { role: 'user', content: 'Проверка не пройдена:\\n- ' + d.errors.join('\\n- ') + '\\nИсправь только эти ошибки. Слишком длинные версии сократи заметно, с запасом. Верни все четыре версии в JSON по схеме.' }];\nconst body = { model: $env.OLLAMA_MODEL, stream: false, format: d.format, options: { temperature: 0.2, num_ctx: 8192, num_predict: 2048 }, messages };\nreturn { json: { ...d, attempt: d.attempt + 1, body: JSON.stringify(body) } };\n"
+      },
+      "name": "Повторить запрос",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        20
+      ],
+      "id": "96452c9b-9066-5cb8-9b00-83aaa12ef8b8"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ String('После ' + $json.attempt + ' попыток версии не прошли проверку, ничего не сохранено и не опубликовано:\\n- ' + $json.errors.join('\\n- ') + '\\nСократите черновик или поправьте его и пришлите снова.').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "name": "Нужна ручная правка",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        20
+      ],
+      "id": "d82aa053-9ed9-58f1-9333-632538fd3dc3",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "name": "Значения прошли проверку",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        -200
+      ],
+      "id": "ea8bb906-de9a-5015-b62b-fc60cf846ca3"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO posts (chat_id, source_text, media_type, file_id, versions, attempts) VALUES ($1::bigint, $2, $3, $4, $5::jsonb, $6::int) RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [ $json.chat_id, $json.source_text, $json.media_type, $json.file_id, JSON.stringify($json.versions), $json.attempt ] }}"
+        }
+      },
+      "name": "Записать черновик",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        -200
+      ],
+      "id": "a90d3942-dd63-5dcf-8bd0-e52c90d973bd",
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Posts PostgreSQL"
+        }
+      },
+      "notes": "Запись получает статус pending.",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Каждая версия уходит отдельным сообщением: четыре текста в одной подписи к фото не помещаются в лимит Telegram.\nconst d = $('Значения прошли проверку').last().json;\nconst id = $input.first().json.id;\nconst names = { telegram: 'Telegram', vk: 'ВКонтакте', extra: 'Дополнительная площадка', tiktok: 'TikTok' };\nreturn Object.keys(names).map((k) => ({ json: { chat_id: d.chat_id, post_id: id, text: names[k] + ' · ' + d.versions[k].length + '/' + d.limits[k] + '\\n\\n' + d.versions[k] } }));\n"
+      },
+      "name": "Собрать превью",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -200
+      ],
+      "id": "36ee4277-bdfa-5c00-b72f-e9ad0ef9a170"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ String($json.text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "name": "Прислать версии",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        -200
+      ],
+      "id": "339d2475-4fa3-5620-a0ba-297504969179",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// После четырёх сообщений нужна одна пара кнопок.\nreturn [$('Собрать превью').first()];"
+      },
+      "name": "Одна кнопка на запись",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -200
+      ],
+      "id": "ec430b89-4a4a-585e-bab7-91427a8119c6"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ String('Запись №' + $json.post_id + ': проверьте версии выше. Без вашего нажатия ничего не публикуется.').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        },
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Опубликовать",
+                    "additionalFields": {
+                      "callback_data": "={{ 'ok:' + $json.post_id }}"
+                    }
+                  },
+                  {
+                    "text": "Отклонить",
+                    "additionalFields": {
+                      "callback_data": "={{ 'no:' + $json.post_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "name": "Кнопки подтверждения",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2640,
+        -200
+      ],
+      "id": "2eba519a-ad5e-5ce6-8df6-a488d7f37b6a",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.kind }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "decision"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Это решение?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "id": "e0b8ef7a-e308-5ece-8c59-a9d64db2bc98"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE posts SET status = CASE WHEN $2::boolean THEN 'publishing' ELSE 'rejected' END, decided_by = $3, decided_at = now() WHERE id = $1::bigint AND status = 'pending' RETURNING id, chat_id, media_type, file_id, versions, status;",
+        "options": {
+          "queryReplacement": "={{ [ $json.post_id, $json.approve, $json.decided_by ] }}"
+        }
+      },
+      "name": "Занять запись",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        300
+      ],
+      "id": "9405a582-1dcb-557a-9b00-5a23161a4928",
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Posts PostgreSQL"
+        }
+      },
+      "notes": "Атомарный захват: второе нажатие не найдёт записи со статусом pending и получит ноль строк. Это защита от двойной публикации.",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $('Разобрать сообщение').item.json.callback_id }}",
+        "additionalFields": {
+          "text": "={{ !$json.id ? 'Уже обработано' : ($json.status === 'publishing' ? 'Публикую' : 'Отклонено') }}"
+        }
+      },
+      "name": "Ответить на нажатие",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        300
+      ],
+      "id": "7b4ac444-2c3c-5015-97a6-054e4e2c1e0b",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Занять запись').item.json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "publishing"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Публиковать?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        300
+      ],
+      "id": "a3376f9d-8a17-5edd-8630-c8335aced4bc",
+      "notes": "Отклонённые и уже обработанные записи дальше не идут."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$('Занять запись').item.json.media_type }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Есть медиа?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        220
+      ],
+      "id": "27273780-17bb-5901-89b9-31de9034a758"
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "fileId": "={{ $('Занять запись').item.json.file_id }}",
+        "download": true
+      },
+      "name": "Скачать медиа",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        140
+      ],
+      "id": "26959832-038f-5040-be90-3c68975853b2",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "notes": "Бот Telegram отдаёт файлы только до 20 МБ (проверьте актуальный лимит): большое видео загружайте в Postiz вручную.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.POSTIZ_API_BASE_URL }}/upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Postiz загрузить медиа",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        140
+      ],
+      "id": "5b49b071-23c3-5175-943a-32ea6e79f00f",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Postiz API key (заголовок Authorization)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Список публикаций по подтверждённой записи. Площадка без идентификатора пропускается; TikTok без медиа не публикуется.\n// Формат тела запроса не проверен на живом Postiz: сверьте с документацией своей версии.\nconst row = $('Занять запись').first().json;\nlet media = null;\nconst errors = [];\nif (row.media_type) {\n  let up = null;\n  try { up = $('Postiz загрузить медиа').first().json; } catch (e) { up = null; }\n  if (up && up.id && !up.error) media = { id: up.id, path: up.path };\n  else errors.push('медиа не загружено в Postiz, ничего не опубликовано');\n}\nconst v = typeof row.versions === 'string' ? JSON.parse(row.versions) : row.versions;\nconst list = [\n  { key: 'telegram', integration: $env.POSTIZ_TELEGRAM_ID, settings: { __type: 'telegram' } },\n  { key: 'vk', integration: $env.POSTIZ_VK_ID, settings: { __type: 'vk' } },\n  { key: 'extra', integration: $env.POSTIZ_EXTRA_ID, settings: { __type: $env.POSTIZ_EXTRA_TYPE } },\n  { key: 'tiktok', integration: $env.POSTIZ_TIKTOK_ID, needsMedia: true, settings: { __type: 'tiktok', content_posting_method: 'UPLOAD', privacy_level: 'SELF_ONLY', duet: false, stitch: false, comment: true, autoAddMusic: 'no', video_made_with_ai: false, brand_content_toggle: false, brand_organic_toggle: false } },\n];\nconst out = [], skipped = [];\nfor (const p of list) {\n  if (errors.length) { skipped.push({ key: p.key, why: errors[0] }); continue; }\n  if (!p.integration) { skipped.push({ key: p.key, why: 'площадка не настроена' }); continue; }\n  if (p.needsMedia && !media) { skipped.push({ key: p.key, why: 'нужно фото или видео' }); continue; }\n  const body = { type: 'now', date: new Date().toISOString(), tags: [], posts: [{ integration: { id: p.integration }, value: [{ content: v[p.key], image: media ? [media] : [] }], settings: p.settings }] };\n  out.push({ json: { post_id: row.id, chat_id: row.chat_id, key: p.key, send: true, body: JSON.stringify(body), skipped } });\n}\nif (!out.length) return [{ json: { post_id: row.id, chat_id: row.chat_id, key: 'none', send: false, skipped } }];\nreturn out;\n"
+      },
+      "name": "Список публикаций",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ],
+      "id": "1d46f450-df7a-5eae-ab82-450b3d99d8ff"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.send }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Есть что отправлять?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        300
+      ],
+      "id": "6545f72d-f4d8-5c19-a1f8-548915240588"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.POSTIZ_API_BASE_URL }}/posts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {}
+      },
+      "name": "Postiz опубликовать",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        220
+      ],
+      "id": "e297138b-afe9-52d1-ac40-7aa7654b82f1",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Postiz API key (заголовок Authorization)"
+        }
+      },
+      "notes": "По одному запросу на площадку: сбой одной не отменяет остальные.",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Итог по площадкам. Успехом считается только ответ с идентификатором поста: тишина и ошибка успехом не считаются.\nconst targets = $('Список публикаций').all().map((i) => i.json);\nconst first = targets[0];\nconst names = { telegram: 'Telegram', vk: 'ВКонтакте', extra: 'Дополнительная', tiktok: 'TikTok' };\nconst result = {};\nfor (const s of first.skipped || []) result[s.key] = { ok: false, skipped: true, note: s.why };\nif (first.send) {\n  const answers = $('Postiz опубликовать').all().map((i) => i.json);\n  targets.forEach((t, i) => {\n    const a = answers[i] || {};\n    const item = Array.isArray(a) ? a[0] : a;\n    const ok = !!item && !item.error && !!(item.postId || item.id);\n    result[t.key] = ok ? { ok: true, note: t.key === 'tiktok' ? 'в черновиках TikTok, завершите вручную' : 'отправлено в Postiz' } : { ok: false, note: String((a.error && (a.error.message || a.error)) || a.message || 'нет идентификатора поста в ответе').slice(0, 200) };\n  });\n}\nconst tried = Object.values(result).filter((r) => !r.skipped);\nconst status = tried.length && tried.every((r) => r.ok) ? 'published' : (tried.some((r) => r.ok) ? 'partial' : 'failed');\nconst text = ['Запись №' + first.post_id + ': ' + (status === 'published' ? 'отправлена' : status === 'partial' ? 'отправлена частично' : 'не отправлена'),\n  ...Object.keys(names).filter((k) => result[k]).map((k) => (result[k].ok ? '+ ' : result[k].skipped ? '· ' : '! ') + names[k] + ': ' + result[k].note),\n  'Проверьте посты на площадках: ответ Postiz не гарантирует, что аудитория их видит.'].join('\\n');\nreturn [{ json: { post_id: first.post_id, chat_id: first.chat_id, status, result: JSON.stringify(result), text } }];\n"
+      },
+      "name": "Итог по площадкам",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        300
+      ],
+      "id": "9344bfa7-660e-53c4-8e5e-d849f333bb75"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE posts SET status = $2, result = $3::jsonb WHERE id = $1::bigint RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [ $json.post_id, $json.status, $json.result ] }}"
+        }
+      },
+      "name": "Сохранить результат",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3080,
+        300
+      ],
+      "id": "57ce3ee5-d0b0-5564-bf50-2d7642cdd568",
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Posts PostgreSQL"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Итог по площадкам').item.json.chat_id }}",
+        "text": "={{ String($('Итог по площадкам').item.json.text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "name": "Отчёт автору",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3300,
+        300
+      ],
+      "id": "a148420f-fcb5-5279-8831-59d1e0575b8b",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.kind }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "notext"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Нет текста?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        520
+      ],
+      "id": "f3f6872f-9b79-538f-972b-1ac94a0c0d58"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "Пришлите черновик текстом или фото с подписью. Команды и пустые сообщения не обрабатываются.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "name": "Попросить текст",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        520
+      ],
+      "id": "fa996ad4-2e86-50cd-b08a-b5244e64de80",
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Сообщение боту": {
+      "main": [
+        [
+          {
+            "node": "Разобрать сообщение",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Разобрать сообщение": {
+      "main": [
+        [
+          {
+            "node": "Это черновик?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Это черновик?": {
+      "main": [
+        [
+          {
+            "node": "Подготовить запрос",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Это решение?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Подготовить запрос": {
+      "main": [
+        [
+          {
+            "node": "Ollama четыре версии",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama четыре версии": {
+      "main": [
+        [
+          {
+            "node": "Проверить версии",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверить версии": {
+      "main": [
+        [
+          {
+            "node": "Версии прошли?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Версии прошли?": {
+      "main": [
+        [
+          {
+            "node": "Значения прошли проверку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Есть попытки?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Есть попытки?": {
+      "main": [
+        [
+          {
+            "node": "Повторить запрос",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Нужна ручная правка",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Повторить запрос": {
+      "main": [
+        [
+          {
+            "node": "Ollama четыре версии",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Значения прошли проверку": {
+      "main": [
+        [
+          {
+            "node": "Записать черновик",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Записать черновик": {
+      "main": [
+        [
+          {
+            "node": "Собрать превью",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать превью": {
+      "main": [
+        [
+          {
+            "node": "Прислать версии",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Прислать версии": {
+      "main": [
+        [
+          {
+            "node": "Одна кнопка на запись",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Одна кнопка на запись": {
+      "main": [
+        [
+          {
+            "node": "Кнопки подтверждения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Это решение?": {
+      "main": [
+        [
+          {
+            "node": "Занять запись",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Нет текста?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Занять запись": {
+      "main": [
+        [
+          {
+            "node": "Ответить на нажатие",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ответить на нажатие": {
+      "main": [
+        [
+          {
+            "node": "Публиковать?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Публиковать?": {
+      "main": [
+        [
+          {
+            "node": "Есть медиа?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Есть медиа?": {
+      "main": [
+        [
+          {
+            "node": "Скачать медиа",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Список публикаций",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Скачать медиа": {
+      "main": [
+        [
+          {
+            "node": "Postiz загрузить медиа",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postiz загрузить медиа": {
+      "main": [
+        [
+          {
+            "node": "Список публикаций",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Список публикаций": {
+      "main": [
+        [
+          {
+            "node": "Есть что отправлять?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Есть что отправлять?": {
+      "main": [
+        [
+          {
+            "node": "Postiz опубликовать",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Итог по площадкам",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postiz опубликовать": {
+      "main": [
+        [
+          {
+            "node": "Итог по площадкам",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Итог по площадкам": {
+      "main": [
+        [
+          {
+            "node": "Сохранить результат",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сохранить результат": {
+      "main": [
+        [
+          {
+            "node": "Отчёт автору",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Нет текста?": {
+      "main": [
+        [
+          {
+            "node": "Попросить текст",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

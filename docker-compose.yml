@@ -1,0 +1,76 @@
+# Один пост, четыре площадки: n8n + PostgreSQL + Ollama + Cloudflare Tunnel (эпизод 55, пример, не проверен на живом сервере).
+# Postiz (публикация на площадки) разворачивается отдельно по документации проекта Postiz: у него свой тяжёлый набор сервисов
+# (две базы PostgreSQL, Redis, Temporal, Elasticsearch), на слабом сервере рядом с n8n и моделью он не поместится.
+# Теги образов закрепите после первого успешного запуска (docker compose images) и сверьте с документацией проектов.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pg_data:/var/lib/postgresql/data          # здесь записи постов, настройки и сценарии n8n
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest                     # локальная модель переписывает черновик на вашем сервере
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama                   # после запуска: docker compose exec ollama ollama pull <модель из OLLAMA_MODEL>
+    # порт наружу не публикуется: n8n обращается к http://ollama:11434 по внутренней сети
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}   # задать один раз и не менять
+      N8N_HOST: ${HOST}
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${HOST}/                # по этому адресу Telegram доставляет сообщения боту
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"         # сценарий читает $env: список доступа, модель, идентификаторы площадок
+      OWNER_CHAT_IDS: ${OWNER_CHAT_IDS}
+      OLLAMA_MODEL: ${OLLAMA_MODEL}
+      POSTIZ_API_BASE_URL: ${POSTIZ_API_BASE_URL}
+      POSTIZ_TELEGRAM_ID: ${POSTIZ_TELEGRAM_ID}
+      POSTIZ_VK_ID: ${POSTIZ_VK_ID}
+      POSTIZ_EXTRA_ID: ${POSTIZ_EXTRA_ID}
+      POSTIZ_EXTRA_TYPE: ${POSTIZ_EXTRA_TYPE}
+      POSTIZ_TIKTOK_ID: ${POSTIZ_TIKTOK_ID}
+      GENERIC_TIMEZONE: ${TZ}
+      TZ: ${TZ}
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}                # токен из Cloudflare Zero Trust; маршрут: ваш домен -> http://n8n:5678
+    depends_on:
+      - n8n
+    # Туннель доставляет сообщения Telegram без открытых портов на сервере. Редактор n8n закройте правилами Cloudflare Access.
+    # Условия бесплатного Cloudflare Tunnel проверяйте на сайте Cloudflare.
+
+volumes:
+  pg_data:
+  n8n_data:
+  ollama_data:
